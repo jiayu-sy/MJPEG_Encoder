@@ -32,7 +32,7 @@ package JPEG_PKG is
   -- warning! this parameter heavily affects memory size required
   -- if expected image width is known change this parameter to match this
   -- otherwise some onchip RAM will be wasted and never used
-  constant C_MAX_LINE_WIDTH   : integer := 2048;
+  constant C_MAX_LINE_WIDTH   : integer := 640;  -- changed from 2048: locked to VGA for PYNQ Z1
   
   -- memory/performance tradeoff
   -- 8 extra lines highest performance
@@ -46,7 +46,7 @@ package JPEG_PKG is
   
   -- 0 = RGB
   -- 1 = YUV/YCbCr
-  constant C_YUV_INPUT  : std_logic := '0';
+  constant C_YUV_INPUT  : std_logic := '0';  -- NOTE: set to '1' before synthesis; '0' here for simulation only (test.txt is RGB)
   
   type T_SM_SETTINGS is record
     x_cnt               : unsigned(15 downto 0);
