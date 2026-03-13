@@ -46,7 +46,7 @@ package JPEG_PKG is
   
   -- 0 = RGB
   -- 1 = YUV/YCbCr
-  constant C_YUV_INPUT  : std_logic := '0';  -- NOTE: set to '1' before synthesis; '0' here for simulation only (test.txt is RGB)
+  constant C_YUV_INPUT  : std_logic := '1';  -- '1' for YUV camera input (synthesis); change to '0' for RGB simulation (test.txt)
   
   type T_SM_SETTINGS is record
     x_cnt               : unsigned(15 downto 0);
