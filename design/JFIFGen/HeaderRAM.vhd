@@ -28,20 +28,17 @@ TYPE RamType IS ARRAY(0 TO 2 ** ADDRESS_WIDTH - 1) OF std_logic_vector(DATA_WIDT
 impure function InitRamFromFile(RamFileName : in string) return RamType is
 	FILE RamFile : text is in RamFileName;
 	variable RamFileLine : line;
-	variable RAM : RamType;
+	variable RAM : RamType := (others => (others => '0'));
 begin
-	for l in RamType'range loop
+	for l in 0 to 622 loop
+		exit when endfile(RamFile);
 		readline(RamFile, RamFileLine);
 		hread(RamFileLine, RAM(l));
 	end loop;
 	return RAM;
 end function;
 
---SIGNAL ram_block : RamType := InitRamFromFile("../design/jfifgen/header.hex");
-SIGNAL ram_block : RamType;
-attribute ram_init_file : string;
-attribute ram_init_file of ram_block :
-signal is "./src/jpg/JFIFGen/header.mif";
+SIGNAL ram_block : RamType := InitRamFromFile("header.hex");
 BEGIN
 	PROCESS (clk)
 	BEGIN
