@@ -51,6 +51,7 @@ set vhd_files [list \
     [file join $src_dir outmux.vhd]                \
     [file join $src_dir jpegenc.vhd]               \
     [file join $src_dir mjpeg_encoder_top.vhd]     \
+    [file join $src_dir yuyv_unpack.vhd]           \
     [file join $src_dir BufFifo BUF_FIFO.vhd]      \
     [file join $src_dir BufFifo SUB_FIFO.vhd]      \
     [file join $src_dir BufFifo SUB_RAMZ.VHD]      \
@@ -143,6 +144,9 @@ set_property -dict [list \
     CONFIG.c_sg_length_width           {23} \
 ] [get_bd_cells axi_dma]
 
+# ---- YUYV unpacker (RTL module reference) ----
+create_bd_cell -type module -reference yuyv_unpack yuyv_unpack
+
 # ---- MJPEG encoder (RTL module reference) ----
 create_bd_cell -type module -reference mjpeg_encoder_top mjpeg_enc
 
@@ -160,8 +164,10 @@ set_property CONFIG.NUM_PORTS {2} [get_bd_cells xlconcat_0]
 # --------------------------------------------------------------------------
 # 4. Connections — Streaming data path
 # --------------------------------------------------------------------------
-# DMA MM2S (32-bit pixels) -> encoder S_AXIS (32-bit)
+# DMA MM2S (32-bit YUYV) -> YUYV unpacker -> encoder S_AXIS (32-bit pixels)
 connect_bd_intf_net [get_bd_intf_pins axi_dma/M_AXIS_MM2S] \
+                    [get_bd_intf_pins yuyv_unpack/S_AXIS]
+connect_bd_intf_net [get_bd_intf_pins yuyv_unpack/M_AXIS] \
                     [get_bd_intf_pins mjpeg_enc/S_AXIS]
 
 # Encoder M_AXIS (8-bit JPEG) -> width converter -> DMA S2MM (32-bit)
@@ -204,6 +210,11 @@ apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0]      [get_bd_pins axis_dwc/aclk]
 connect_bd_net [get_bd_pins rst_ps7_100M/peripheral_aresetn] \
                [get_bd_pins axis_dwc/aresetn]
+
+# yuyv_unpack clock & reset
+connect_bd_net [get_bd_pins ps7/FCLK_CLK0]      [get_bd_pins yuyv_unpack/aclk]
+connect_bd_net [get_bd_pins rst_ps7_100M/peripheral_aresetn] \
+               [get_bd_pins yuyv_unpack/aresetn]
 
 # --------------------------------------------------------------------------
 # 8. Interrupts: DMA mm2s_introut + s2mm_introut -> PS IRQ_F2P

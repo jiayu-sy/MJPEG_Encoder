@@ -1,3 +1,12 @@
 /doc/
 /tb/
 ~$*
+
+# Vivado temporaries
+vivado*.jou
+vivado*.log
+vivado*.backup.*
+/mjpeg_enc/
+
+# Build outputs (regenerable)
+/output/

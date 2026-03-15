@@ -7,7 +7,7 @@ Usage:
 
     Quick test (no camera):
         encoder = MjpegEncoder("mjpeg_enc.bit")
-        # feed a synthetic frame...
+        # feed a synthetic YUYV frame...
 
     Full pipeline (USB webcam + MQTT):
         python3 mjpeg_driver.py --broker mqtt.example.com --topic cam/jpeg
@@ -95,8 +95,9 @@ class MjpegEncoder:
         self.ctrl = self.ol.mjpeg_enc
 
         # Allocate DMA buffers (physically contiguous)
-        # Pixel input: 1 uint32 per pixel
-        self.px_buf  = allocate(shape=(self.n_pixels,), dtype=np.uint32)
+        # Pixel input: YUYV422 raw bytes, 2 bytes per pixel
+        # DMA sends as 32-bit words: n_pixels/2 words
+        self.px_buf  = allocate(shape=(self.n_pixels // 2,), dtype=np.uint32)
         # JPEG output: generous upper bound
         max_jpeg = max(200000, self.n_pixels)
         self.out_buf = allocate(shape=(max_jpeg,), dtype=np.uint8)
@@ -118,12 +119,11 @@ class MjpegEncoder:
         """Change JPEG quality (1-100) between frames."""
         self._write_quant_tables(quality)
 
-    def yuyv_to_pixels(self, yuyv_frame):
-        """Convert a raw YUYV422 frame (bytes or uint8 array) into the
-        packed uint32 pixel buffer expected by the encoder.
+    def encode_yuyv(self, yuyv_frame):
+        """Encode a raw YUYV422 frame through the FPGA and return JPEG bytes.
 
-        YUYV byte order: Y0, U, Y1, V  (for every 2 pixels)
-        Encoder wants:   [00 | V | U | Y] per pixel (little-endian uint32)
+        The YUYV bytes are sent directly to DMA; the PL-side yuyv_unpack
+        module converts them to per-pixel format for the encoder core.
 
         Parameters
         ----------
@@ -131,44 +131,16 @@ class MjpegEncoder:
 
         Returns
         -------
-        np.ndarray of uint32, shape (width*height,)
-        """
-        raw = np.frombuffer(yuyv_frame, dtype=np.uint8)
-        expected = self.n_pixels * 2
-        assert len(raw) == expected, \
-            f"YUYV frame size mismatch: got {len(raw)}, expected {expected}"
-
-        # Reshape to (n_pixel_pairs, 4): [Y0, U, Y1, V]
-        yuyv = raw.reshape(-1, 4)
-        y0 = yuyv[:, 0].astype(np.uint32)
-        u  = yuyv[:, 1].astype(np.uint32)
-        y1 = yuyv[:, 2].astype(np.uint32)
-        v  = yuyv[:, 3].astype(np.uint32)
-
-        # Pack: pixel = V<<16 | U<<8 | Y
-        pix0 = (v << 16) | (u << 8) | y0
-        pix1 = (v << 16) | (u << 8) | y1
-
-        # Interleave pixel0, pixel1
-        pixels = np.empty(self.n_pixels, dtype=np.uint32)
-        pixels[0::2] = pix0
-        pixels[1::2] = pix1
-        return pixels
-
-    def encode_frame(self, pixels):
-        """Encode one frame through the FPGA and return JPEG bytes.
-
-        Parameters
-        ----------
-        pixels : np.ndarray of uint32, shape (n_pixels,)
-            Packed pixel data (from yuyv_to_pixels or manual packing).
-
-        Returns
-        -------
         bytes : the JPEG-compressed frame
         """
-        # Copy pixel data into the DMA buffer
-        np.copyto(self.px_buf, pixels)
+        raw = np.frombuffer(yuyv_frame, dtype=np.uint32)
+        expected = self.n_pixels // 2
+        assert len(raw) == expected, \
+            f"YUYV frame size mismatch: got {len(raw)*4} bytes, " \
+            f"expected {expected*4}"
+
+        # Copy raw YUYV into DMA buffer (no repack needed — PL does it)
+        np.copyto(self.px_buf, raw)
 
         # Clear output buffer
         self.out_buf[:64] = 0
@@ -179,7 +151,7 @@ class MjpegEncoder:
         # Start encoder (write SOF)
         self.ctrl.write(REG_ENC_START, 1)
 
-        # Start MM2S (send pixels)
+        # Start MM2S (send raw YUYV)
         self.dma.sendchannel.transfer(self.px_buf)
 
         # Wait for both DMA channels to complete
@@ -196,11 +168,6 @@ class MjpegEncoder:
             )
 
         return bytes(self.out_buf[:jpeg_len])
-
-    def encode_yuyv(self, yuyv_frame):
-        """Convenience: YUYV bytes in -> JPEG bytes out."""
-        pixels = self.yuyv_to_pixels(yuyv_frame)
-        return self.encode_frame(pixels)
 
     def close(self):
         """Free DMA buffers."""

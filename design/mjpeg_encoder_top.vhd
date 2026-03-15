@@ -20,19 +20,9 @@
 --     0x100-0x1FF  QUANT_LUM  luminance quantisation table
 --     0x200-0x2FF  QUANT_CHR  chrominance quantisation table
 --
---   YUYV422 packing (32-bit word, upper byte ignored):
---     Pixel0 = 0x00 & V & U & Y0,  Pixel1 = 0x00 & V & U & Y1
---     (Cr=V, Cb=U)
---
---   PS Python flow (per frame):
---     ctrl.write(0x004, 640<<16 | 480)       # once
---     out_buf = allocate(200000, np.uint8)
---     dma.recvchannel.transfer(out_buf)       # arm S2MM
---     ctrl.write(0x000, 1)                   # SOF
---     dma.sendchannel.transfer(px_buf)        # MM2S
---     dma.recvchannel.wait()                  # waits for TLAST (EOI)
---     n = ctrl.read(0x014)                   # ENC_LENGTH_REG
---     jpeg = bytes(out_buf[:n])
+--   Pixel format (32-bit word, upper byte ignored):
+--     [23:16]=Cr(V), [15:8]=Cb(U), [7:0]=Y
+--     One pixel per beat.  Use yuyv_unpack upstream for raw YUYV422 input.
 --
 --   IMPORTANT: set C_YUV_INPUT='1' in JPEG_PKG.vhd before synthesis.
 --
