@@ -81,7 +81,7 @@ class MjpegEncoder:
         JPEG quality 1-100 (default 75).
     """
 
-    def __init__(self, bitstream, width=640, height=480, quality=75):
+    def __init__(self, bitstream, width=320, height=240, quality=75):
         assert width % 16 == 0, f"width must be multiple of 16, got {width}"
         assert height % 8 == 0, f"height must be multiple of 8, got {height}"
 
@@ -93,6 +93,12 @@ class MjpegEncoder:
         self.ol  = Overlay(bitstream)
         self.dma = self.ol.axi_dma
         self.ctrl = self.ol.mjpeg_enc
+        self.gpio_mode = self.ol.axi_gpio_mode
+
+        # Preprocessing mode state
+        self.MODE_NAMES = ["Normal", "Sharpen", "Blue Filter", "Binarize"]
+        self._mode = 0
+        self.set_mode(0)
 
         # Allocate DMA buffers (physically contiguous)
         # Pixel input: YUYV422 raw bytes, 2 bytes per pixel
@@ -118,6 +124,16 @@ class MjpegEncoder:
     def set_quality(self, quality):
         """Change JPEG quality (1-100) between frames."""
         self._write_quant_tables(quality)
+
+    def set_mode(self, mode):
+        """Set preprocessing mode: 0=Normal, 1=Sharpen, 2=Blue, 3=Red."""
+        self._mode = mode & 0x3
+        self.gpio_mode.write(0x0, self._mode)  # channel 1 data register
+        print(f"Mode: {self.MODE_NAMES[self._mode]}")
+
+    def next_mode(self):
+        """Cycle to the next preprocessing mode."""
+        self.set_mode((self._mode + 1) % 4)
 
     def encode_yuyv(self, yuyv_frame):
         """Encode a raw YUYV422 frame through the FPGA and return JPEG bytes.
@@ -184,7 +200,7 @@ class MjpegEncoder:
 # ---------------------------------------------------------------------------
 # USB webcam capture via OpenCV (V4L2 backend)
 # ---------------------------------------------------------------------------
-def open_camera(device=0, width=640, height=480):
+def open_camera(device=0, width=320, height=240):
     """Open USB camera returning raw YUYV422 frames."""
     import cv2
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
@@ -244,6 +260,10 @@ def main():
     encoder = MjpegEncoder(args.bit, args.width, args.height, args.quality)
     print(f"Encoder ready: {args.width}x{args.height}, quality={args.quality}")
 
+    # Button for mode switching (BTN0 on PYNQ Z1)
+    btns = encoder.ol.btns_gpio
+    btn_prev = 0
+
     # Open camera
     cap = open_camera(args.device, args.width, args.height)
     print(f"Camera opened: /dev/video{args.device}")
@@ -254,6 +274,13 @@ def main():
     try:
         while True:
             t0 = time.time()
+
+            # Poll BTN0 for mode toggle (rising edge)
+            if btns is not None:
+                btn_val = btns.read(0x0) & 0x1  # BTN0
+                if btn_val and not btn_prev:
+                    encoder.next_mode()
+                btn_prev = btn_val
 
             # Grab raw YUYV frame
             yuyv = grab_yuyv(cap)

@@ -24,7 +24,7 @@ KEY_FILE  = "/home/xilinx/camera_with_pink_encoder.private.key"
 
 # ── Encoder config ───────────────────────────────────────────────────────
 BITSTREAM = "mjpeg_enc.bit"
-WIDTH, HEIGHT = 640, 480
+WIDTH, HEIGHT = 320, 240
 QUALITY = 75
 
 # ── Register map ─────────────────────────────────────────────────────────
@@ -88,6 +88,15 @@ def main():
         ctrl.write(REG_QUANT_CHR + i * 4, int(chm[i]))
     print(f"Encoder ready: {WIDTH}x{HEIGHT} q={QUALITY}")
 
+    # ── Preproc mode + button setup ───────────────────────────────────────
+    gpio_mode = ol.axi_gpio_mode
+    btns = ol.btns_gpio
+    MODE_NAMES = ["Normal", "Sharpen", "Blue Filter", "Binarize"]
+    cur_mode = 0
+    btn_prev = 0
+    gpio_mode.write(0x0, cur_mode)
+    print(f"Mode: {MODE_NAMES[cur_mode]}")
+
     # ── Camera setup ─────────────────────────────────────────────────────
     cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
     fourcc = cv2.VideoWriter_fourcc('Y', 'U', 'Y', 'V')
@@ -108,6 +117,14 @@ def main():
 
     try:
         while True:
+            # Poll BTN0 for mode toggle (rising edge)
+            btn_val = btns.read(0x0) & 0x1
+            if btn_val and not btn_prev:
+                cur_mode = (cur_mode + 1) % 4
+                gpio_mode.write(0x0, cur_mode)
+                print(f"Mode: {MODE_NAMES[cur_mode]}")
+            btn_prev = btn_val
+
             # Grab the latest frame (blocking, waits for next V-sync from camera)
             ret, frame = cap.read()
             if not ret:
@@ -131,7 +148,9 @@ def main():
                 continue
             jpeg = bytes(out_buf[:jpeg_len])
 
-            # Publish
+            # Publish (drop stale queued messages to minimise latency)
+            with mqttc._out_message_mutex:
+                mqttc._out_messages.clear()
             payload = base64.b64encode(jpeg).decode()
             mqttc.publish(TOPIC, payload)
 

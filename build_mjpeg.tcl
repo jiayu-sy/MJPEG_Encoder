@@ -52,6 +52,7 @@ set vhd_files [list \
     [file join $src_dir jpegenc.vhd]               \
     [file join $src_dir mjpeg_encoder_top.vhd]     \
     [file join $src_dir yuyv_unpack.vhd]           \
+    [file join $src_dir image_preproc.vhd]         \
     [file join $src_dir BufFifo BUF_FIFO.vhd]      \
     [file join $src_dir BufFifo SUB_FIFO.vhd]      \
     [file join $src_dir BufFifo SUB_RAMZ.VHD]      \
@@ -98,6 +99,9 @@ set_property file_type {Memory Initialization Files} \
     [get_files header.hex]
 
 update_compile_order -fileset sources_1
+
+# Constraints for physical button pins
+add_files -fileset constrs_1 -norecurse [file join $src_dir pynq_btns.xdc]
 
 # --------------------------------------------------------------------------
 # 3. Create block design
@@ -147,6 +151,27 @@ set_property -dict [list \
 # ---- YUYV unpacker (RTL module reference) ----
 create_bd_cell -type module -reference yuyv_unpack yuyv_unpack
 
+# ---- Image preprocessor (RTL module reference) ----
+create_bd_cell -type module -reference image_preproc image_preproc
+
+# ---- AXI GPIO for preproc mode select (2-bit output) ----
+create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 axi_gpio_mode
+set_property -dict [list \
+    CONFIG.C_GPIO_WIDTH          {2}   \
+    CONFIG.C_ALL_OUTPUTS         {1}   \
+    CONFIG.C_DOUT_DEFAULT        {0x00000000} \
+] [get_bd_cells axi_gpio_mode]
+
+# ---- AXI GPIO for physical buttons (4-bit input, BTN0-BTN3) ----
+create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 btns_gpio
+set_property -dict [list \
+    CONFIG.C_GPIO_WIDTH          {4}   \
+    CONFIG.C_ALL_INPUTS          {1}   \
+] [get_bd_cells btns_gpio]
+
+# Make buttons external and rename port to btns_4bits
+make_bd_intf_pins_external [get_bd_intf_pins btns_gpio/GPIO] -name btns_4bits
+
 # ---- MJPEG encoder (RTL module reference) ----
 create_bd_cell -type module -reference mjpeg_encoder_top mjpeg_enc
 
@@ -164,11 +189,17 @@ set_property CONFIG.NUM_PORTS {2} [get_bd_cells xlconcat_0]
 # --------------------------------------------------------------------------
 # 4. Connections — Streaming data path
 # --------------------------------------------------------------------------
-# DMA MM2S (32-bit YUYV) -> YUYV unpacker -> encoder S_AXIS (32-bit pixels)
+# DMA MM2S (32-bit YUYV) -> YUYV unpacker -> image_preproc -> encoder S_AXIS
 connect_bd_intf_net [get_bd_intf_pins axi_dma/M_AXIS_MM2S] \
                     [get_bd_intf_pins yuyv_unpack/S_AXIS]
 connect_bd_intf_net [get_bd_intf_pins yuyv_unpack/M_AXIS] \
+                    [get_bd_intf_pins image_preproc/S_AXIS]
+connect_bd_intf_net [get_bd_intf_pins image_preproc/M_AXIS] \
                     [get_bd_intf_pins mjpeg_enc/S_AXIS]
+
+# GPIO mode[1:0] -> image_preproc mode
+connect_bd_net [get_bd_pins axi_gpio_mode/gpio_io_o] \
+               [get_bd_pins image_preproc/mode]
 
 # Encoder M_AXIS (8-bit JPEG) -> width converter -> DMA S2MM (32-bit)
 connect_bd_intf_net [get_bd_intf_pins mjpeg_enc/M_AXIS] \
@@ -189,6 +220,16 @@ apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
     -config {Master "/ps7/M_AXI_GP0" intc_ip "/ps7_axi_periph" \
              Clk_xbar "Auto" Clk_master "Auto" Clk_slave "Auto"} \
     [get_bd_intf_pins axi_dma/S_AXI_LITE]
+
+apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
+    -config {Master "/ps7/M_AXI_GP0" intc_ip "/ps7_axi_periph" \
+             Clk_xbar "Auto" Clk_master "Auto" Clk_slave "Auto"} \
+    [get_bd_intf_pins axi_gpio_mode/S_AXI]
+
+apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
+    -config {Master "/ps7/M_AXI_GP0" intc_ip "/ps7_axi_periph" \
+             Clk_xbar "Auto" Clk_master "Auto" Clk_slave "Auto"} \
+    [get_bd_intf_pins btns_gpio/S_AXI]
 
 # --------------------------------------------------------------------------
 # 6. Connections — DMA memory-mapped (HP0)
@@ -216,6 +257,11 @@ connect_bd_net [get_bd_pins ps7/FCLK_CLK0]      [get_bd_pins yuyv_unpack/aclk]
 connect_bd_net [get_bd_pins rst_ps7_100M/peripheral_aresetn] \
                [get_bd_pins yuyv_unpack/aresetn]
 
+# image_preproc clock & reset
+connect_bd_net [get_bd_pins ps7/FCLK_CLK0]      [get_bd_pins image_preproc/aclk]
+connect_bd_net [get_bd_pins rst_ps7_100M/peripheral_aresetn] \
+               [get_bd_pins image_preproc/aresetn]
+
 # --------------------------------------------------------------------------
 # 8. Interrupts: DMA mm2s_introut + s2mm_introut -> PS IRQ_F2P
 # --------------------------------------------------------------------------
@@ -225,8 +271,9 @@ connect_bd_net [get_bd_pins xlconcat_0/dout]       [get_bd_pins ps7/IRQ_F2P]
 
 # --------------------------------------------------------------------------
 # 9. Address map — already assigned by apply_bd_automation:
-#    mjpeg_enc/S_AXI   -> 0x43C0_0000 [64K]
-#    axi_dma/S_AXI_LITE -> 0x4040_0000 [64K]
+#    mjpeg_enc/S_AXI      -> 0x43C0_0000 [64K]
+#    axi_dma/S_AXI_LITE   -> 0x4040_0000 [64K]
+#    axi_gpio_mode/S_AXI  -> auto-assigned [64K]
 # --------------------------------------------------------------------------
 
 # Validate and save
