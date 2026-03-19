@@ -8,19 +8,20 @@ Run on PYNQ:  python3 stream_pynq.py
 import numpy as np
 import time
 import base64
+import threading
 from pynq import Overlay, allocate
 import cv2
 import ssl
 import paho.mqtt.client as mqtt
 
 # ── MQTT config ──────────────────────────────────────────────────────────
-ENDPOINT  = "a18wi91650e0t2-ats.iot.us-east-1.amazonaws.com"
+ENDPOINT  = "a36qzdxn8uvgh3-ats.iot.eu-west-2.amazonaws.com"
 PORT      = 8883
-TOPIC     = "sdk/test/python"
+TOPIC     = "robot/video"
 CLIENT_ID = "basicPubSub"
-CA_CERT   = "/home/xilinx/root-CA.crt"
-CERT_FILE = "/home/xilinx/camera_with_pink_encoder.cert.pem"
-KEY_FILE  = "/home/xilinx/camera_with_pink_encoder.private.key"
+CA_CERT   = "/home/xilinx/root-ca.pem"
+CERT_FILE = "/home/xilinx/device-cert.pem"
+KEY_FILE  = "/home/xilinx/private-key.pem"
 
 # ── Encoder config ───────────────────────────────────────────────────────
 BITSTREAM = "mjpeg_enc.bit"
@@ -66,6 +67,14 @@ def main():
         keyfile=KEY_FILE,
         tls_version=ssl.PROTOCOL_TLSv1_2,
     )
+    # Gate: only publish next frame after previous one leaves socket buffer
+    send_ready = threading.Event()
+    send_ready.set()  # ready for first frame
+
+    def on_publish(client, userdata, mid, reason_code=None, properties=None):
+        send_ready.set()
+
+    mqttc.on_publish = on_publish
     mqttc.connect(ENDPOINT, PORT)
     mqttc.loop_start()
     print(f"MQTT connected to {ENDPOINT}")
@@ -108,6 +117,8 @@ def main():
     print("Camera opened")
 
     frame_count = 0
+    pub_count = 0
+    skip_count = 0
     t_start = time.time()
     fps_window = []
 
@@ -148,16 +159,19 @@ def main():
                 continue
             jpeg = bytes(out_buf[:jpeg_len])
 
-            # Publish (drop stale queued messages to minimise latency)
-            with mqttc._out_message_mutex:
-                mqttc._out_messages.clear()
-            payload = base64.b64encode(jpeg).decode()
-            mqttc.publish(TOPIC, payload)
+            # Adaptive publish: only send if previous frame has left the buffer
+            now = time.time()
+            if send_ready.is_set():
+                send_ready.clear()
+                payload = base64.b64encode(jpeg).decode()
+                mqttc.publish(TOPIC, payload)
+                pub_count += 1
+            else:
+                skip_count += 1
 
             frame_count += 1
-            now = time.time()
             dt = now - t0
-            t0 = now  # reset for next frame
+            t0 = now
             fps_window.append(dt)
             if len(fps_window) > 30:
                 fps_window.pop(0)
@@ -167,7 +181,8 @@ def main():
                 fps = 1.0 / avg if avg > 0 else 0
                 elapsed = now - t_start
                 print(f"[{elapsed:6.1f}s] frame {frame_count:5d} | "
-                      f"{len(jpeg):5d} bytes | {fps:.1f} fps")
+                      f"{len(jpeg):5d} bytes | {fps:.1f} fps | "
+                      f"sent {pub_count} skip {skip_count}")
 
     except KeyboardInterrupt:
         print("\nStopping...")
